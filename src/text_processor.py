@@ -1,11 +1,11 @@
 import os
-import json
 from collections import Counter
 from typing import Dict, List, Tuple, Optional
 import numpy as np
 
 try:
     import jieba
+    import jieba.analyse
     JIEBA_AVAILABLE = True
 except ImportError:
     JIEBA_AVAILABLE = False
@@ -32,11 +32,11 @@ class TextProcessor:
         self.stopwords_path = stopwords_path
         self.sentiment_dict_path = sentiment_dict_path
         
-        self.stopwords = set()
-        self.positive_words = set()
-        self.negative_words = set()
-        self.degree_words = {}
-        self.negative_words_list = []
+        self.stopwords: set = set()
+        self.positive_words: set = set()
+        self.negative_words: set = set()
+        self.degree_words: Dict[str, float] = {}
+        self.negative_words_list: List[str] = []
         
         self._load_resources()
     
@@ -57,14 +57,14 @@ class TextProcessor:
             except Exception as e:
                 print(f"加载停用词表失败: {e}")
         
-        if self.sentiment_dict_path:
+        if self.sentiment_dict_path and os.path.exists(self.sentiment_dict_path):
             self._load_sentiment_dict()
     
     def _load_sentiment_dict(self):
         pos_path = os.path.join(self.sentiment_dict_path, 'positive.txt')
         neg_path = os.path.join(self.sentiment_dict_path, 'negative.txt')
         degree_path = os.path.join(self.sentiment_dict_path, 'degree.txt')
-        negative_words_path = os.path.join(self.sentiment_dict_path, 'inverse.txt')
+        inverse_path = os.path.join(self.sentiment_dict_path, 'inverse.txt')
         
         if os.path.exists(pos_path):
             try:
@@ -101,9 +101,9 @@ class TextProcessor:
             except Exception as e:
                 print(f"加载程度副词表失败: {e}")
         
-        if os.path.exists(negative_words_path):
+        if os.path.exists(inverse_path):
             try:
-                with open(negative_words_path, 'r', encoding='utf-8') as f:
+                with open(inverse_path, 'r', encoding='utf-8') as f:
                     for line in f:
                         word = line.strip()
                         if word:
@@ -113,7 +113,7 @@ class TextProcessor:
     
     def segment(self, text: str) -> List[str]:
         if not JIEBA_AVAILABLE:
-            return list(text)
+            return list(text) if text else []
         
         if not text or not text.strip():
             return []
@@ -122,8 +122,11 @@ class TextProcessor:
         
         filtered_words = []
         for word in words:
-            if word and word.strip() and word not in self.stopwords and len(word.strip()) > 1:
-                filtered_words.append(word.strip())
+            word_stripped = word.strip()
+            if (word_stripped and 
+                word_stripped not in self.stopwords and 
+                len(word_stripped) > 1):
+                filtered_words.append(word_stripped)
         
         return filtered_words
     
@@ -132,14 +135,13 @@ class TextProcessor:
             return []
         
         try:
-            import jieba.analyse
             keywords = jieba.analyse.extract_tags(text, topK=top_k, withWeight=True)
             return keywords
         except Exception as e:
             print(f"提取关键词失败: {e}")
             return []
     
-    def get_word_freq(self, words_list: List[List[str]], top_k: int = 100) -> Counter:
+    def get_word_freq(self, words_list: List[List[str]], top_k: int = 100) -> Dict[str, int]:
         all_words = []
         for words in words_list:
             all_words.extend(words)
@@ -161,6 +163,9 @@ class TextProcessor:
             print("wordcloud 库未安装")
             return None
         
+        if not word_freq:
+            return None
+        
         try:
             wc = WordCloud(
                 width=width,
@@ -169,7 +174,9 @@ class TextProcessor:
                 font_path=font_path,
                 max_words=200,
                 max_font_size=100,
-                random_state=42
+                random_state=42,
+                margin=2,
+                prefer_horizontal=0.7
             )
             
             wc.generate_from_frequencies(word_freq)
