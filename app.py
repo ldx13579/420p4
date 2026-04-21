@@ -25,7 +25,15 @@ try:
 except ImportError:
     MATPLOTLIB_AVAILABLE = False
 
-from src.data_collector import BilibiliDanmakuCollector
+from src.data_collector import (
+    BilibiliDanmakuCollector, 
+    DouyinDanmakuCollector,
+    create_collector,
+    DanmakuCollectorError,
+    NetworkError,
+    ParseError,
+    AntiSpiderError
+)
 from src.data_cleaner import DataCleaner
 from src.text_processor import TextProcessor
 from src.sentiment_analyzer import SentimentAnalyzer, DictionarySentimentAnalyzer
@@ -645,7 +653,15 @@ def create_step_indicator(step: int, total_steps: int = 5):
     return steps_html
 
 
-def run_analysis_pipeline(data_source: str, model_type: str, video_input: str = None):
+def run_analysis_pipeline(
+    data_source: str, 
+    model_type: str, 
+    video_input: str = None,
+    cookies: str = "",
+    proxies_dict: Dict = None,
+    max_retries: int = 3,
+    get_history: bool = True
+):
     config = Config()
     
     progress_placeholder = st.empty()
@@ -702,8 +718,11 @@ def run_analysis_pipeline(data_source: str, model_type: str, video_input: str = 
     else:
         if not video_input:
             progress_placeholder.empty()
-            st.error("❌ 请输入视频链接或BV号")
+            st.error("❌ 请输入视频链接")
             return None
+        
+        platform = "bilibili" if data_source == "B站视频" else "douyin"
+        platform_name = "B站" if platform == "bilibili" else "抖音"
         
         progress_placeholder.markdown(f"""
         <div class="progress-container">
@@ -711,7 +730,7 @@ def run_analysis_pipeline(data_source: str, model_type: str, video_input: str = 
                 <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
                 <div>
                     <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">正在解析视频信息...</div>
-                    <div style="font-size: 0.85rem; color: #6b7280;">从B站获取视频数据</div>
+                    <div style="font-size: 0.85rem; color: #6b7280;">从{platform_name}获取视频数据</div>
                 </div>
             </div>
             {create_step_indicator(1, total_steps)}
@@ -719,33 +738,104 @@ def run_analysis_pipeline(data_source: str, model_type: str, video_input: str = 
         """, unsafe_allow_html=True)
         
         time.sleep(0.5)
-        collector = BilibiliDanmakuCollector()
-        bv_id = collector.extract_bvid(video_input)
         
-        if not bv_id:
-            progress_placeholder.empty()
-            st.error("❌ 无法识别有效的BV号，请检查输入")
-            return None
-        
-        progress_placeholder.markdown(f"""
-        <div class="progress-container">
-            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
-                <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
-                <div>
-                    <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">正在获取弹幕数据...</div>
-                    <div style="font-size: 0.85rem; color: #6b7280;">视频: {bv_id}</div>
+        try:
+            if platform == "bilibili":
+                collector = BilibiliDanmakuCollector(
+                    max_retries=max_retries,
+                    proxies=proxies_dict,
+                    cookies=cookies if cookies else None,
+                    get_history_danmaku=get_history
+                )
+                
+                bv_id = collector.extract_bvid(video_input)
+                if not bv_id:
+                    aid = collector.extract_aid(video_input)
+                    if aid:
+                        bv_id = collector._aid_to_bvid(aid)
+                
+                if not bv_id:
+                    progress_placeholder.empty()
+                    st.error("❌ 无法识别有效的BV号，请检查输入格式")
+                    return None
+                
+                progress_placeholder.markdown(f"""
+                <div class="progress-container">
+                    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
+                        <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
+                        <div>
+                            <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">正在获取弹幕数据...</div>
+                            <div style="font-size: 0.85rem; color: #6b7280;">视频: {bv_id}</div>
+                        </div>
+                    </div>
+                    {create_step_indicator(1, total_steps)}
                 </div>
-            </div>
-            {create_step_indicator(1, total_steps)}
-        </div>
-        """, unsafe_allow_html=True)
-        
-        time.sleep(1)
-        danmaku_list = collector.get_danmaku_by_bvid(bv_id)
-        
-        if not danmaku_list:
+                """, unsafe_allow_html=True)
+                
+                time.sleep(1)
+                danmaku_list = collector.get_danmaku_by_bvid(bv_id)
+                
+            else:
+                collector = DouyinDanmakuCollector(
+                    max_retries=max_retries,
+                    proxies=proxies_dict,
+                    cookies=cookies if cookies else None
+                )
+                
+                progress_placeholder.markdown(f"""
+                <div class="progress-container">
+                    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
+                        <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
+                        <div>
+                            <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">正在获取抖音弹幕...</div>
+                            <div style="font-size: 0.85rem; color: #6b7280;">抖音采集稳定性较低，请耐心等待</div>
+                        </div>
+                    </div>
+                    {create_step_indicator(1, total_steps)}
+                </div>
+                """, unsafe_allow_html=True)
+                
+                time.sleep(1)
+                danmaku_list = collector.get_danmaku(video_input)
+            
+            if not danmaku_list:
+                progress_placeholder.empty()
+                st.warning(f"⚠️ 未获取到{platform_name}弹幕数据。可能的原因：\n\n"
+                          f"1. 视频本身没有弹幕\n"
+                          f"2. 需要登录Cookie才能获取更多数据\n"
+                          f"3. {platform_name}反爬机制限制\n\n"
+                          f"💡 建议：使用示例数据或添加Cookie后重试")
+                return None
+                
+        except AntiSpiderError as e:
             progress_placeholder.empty()
-            st.error("❌ 未获取到弹幕数据，请稍后重试")
+            st.error(f"🚫 反爬拦截: {str(e)}\n\n"
+                    f"💡 解决方案：\n"
+                    f"1. 添加登录Cookie（高级设置中）\n"
+                    f"2. 使用代理IP\n"
+                    f"3. 降低请求频率\n"
+                    f"4. 等待一段时间后重试")
+            return None
+            
+        except NetworkError as e:
+            progress_placeholder.empty()
+            st.error(f"🌐 网络错误: {str(e)}\n\n"
+                    f"💡 解决方案：\n"
+                    f"1. 检查网络连接\n"
+                    f"2. 检查代理设置\n"
+                    f"3. 稍后重试")
+            return None
+            
+        except ParseError as e:
+            progress_placeholder.empty()
+            st.error(f"🔍 解析错误: {str(e)}\n\n"
+                    f"💡 请检查输入的视频链接格式是否正确")
+            return None
+            
+        except Exception as e:
+            progress_placeholder.empty()
+            st.error(f"❌ 未知错误: {str(e)[:100]}\n\n"
+                    f"💡 建议使用示例数据进行测试")
             return None
         
         progress_placeholder.markdown(f"""
@@ -1432,7 +1522,7 @@ def main():
         
         data_source = st.radio(
             "选择数据来源",
-            ["示例数据", "B站视频"],
+            ["示例数据", "B站视频", "抖音视频"],
             index=0,
             label_visibility="collapsed"
         )
@@ -1442,8 +1532,71 @@ def main():
                 "🔗 输入视频链接或BV号",
                 placeholder="例如: https://www.bilibili.com/video/BV1xx411c7mD 或 BV1xx411c7mD"
             )
+        elif data_source == "抖音视频":
+            video_input = st.text_input(
+                "🔗 输入抖音视频链接",
+                placeholder="例如: https://www.douyin.com/video/7000000000000000000 或 v.douyin.com/xxx"
+            )
         else:
             video_input = None
+        
+        if data_source in ["B站视频", "抖音视频"]:
+            st.markdown("</div>", unsafe_allow_html=True)
+            
+            with st.expander("⚡ 高级设置"):
+                st.markdown("""
+                <div style="font-size: 0.8rem; color: #6b7280; margin-bottom: 10px;">
+                    以下设置为可选项，用于增强采集能力
+                </div>
+                """, unsafe_allow_html=True)
+                
+                cookies = st.text_area(
+                    "🍪 Cookie (可选)",
+                    placeholder="粘贴你的登录Cookie，用于获取更多历史弹幕\n\n获取方法：\n1. 登录B站/抖音\n2. 按F12打开开发者工具\n3. 点击Network标签\n4. 刷新页面，找到任意请求\n5. 复制Request Headers中的Cookie值",
+                    height=100
+                )
+                
+                proxy = st.text_input(
+                    "🔌 代理IP (可选)",
+                    placeholder="例如: http://127.0.0.1:7890"
+                )
+                
+                max_retries = st.slider(
+                    "🔄 最大重试次数",
+                    min_value=1,
+                    max_value=10,
+                    value=3
+                )
+                
+                get_history = st.checkbox(
+                    "📅 获取历史弹幕 (B站需Cookie)",
+                    value=True
+                )
+                
+                st.markdown("""
+                <div style="background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); 
+                            padding: 10px 14px; border-radius: 8px; border-left: 3px solid #f59e0b; margin-top: 10px;">
+                    <div style="font-weight: 600; color: #92400e; font-size: 0.85rem;">💡 提示</div>
+                    <div style="font-size: 0.8rem; color: #b45309; line-height: 1.5;">
+                        • B站默认只能获取最新3000条弹幕<br>
+                        • 登录Cookie可获取完整历史弹幕<br>
+                        • 抖音采集稳定性较低，推荐使用B站
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+            
+            proxies_dict = None
+            if proxy:
+                proxies_dict = {
+                    'http': proxy,
+                    'https': proxy
+                }
+        else:
+            cookies = ""
+            proxy = ""
+            max_retries = 3
+            get_history = True
+            proxies_dict = None
         
         st.markdown("</div>", unsafe_allow_html=True)
         
@@ -1469,7 +1622,15 @@ def main():
     
     if analyze_button:
         with st.container():
-            results = run_analysis_pipeline(data_source, model_type, video_input)
+            results = run_analysis_pipeline(
+                data_source=data_source, 
+                model_type=model_type, 
+                video_input=video_input,
+                cookies=cookies if 'cookies' in locals() else "",
+                proxies_dict=proxies_dict if 'proxies_dict' in locals() else None,
+                max_retries=max_retries if 'max_retries' in locals() else 3,
+                get_history=get_history if 'get_history' in locals() else True
+            )
             
             if results:
                 render_results(results)
