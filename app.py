@@ -658,6 +658,9 @@ def run_analysis_pipeline(
     data_source: str, 
     model_type: str, 
     video_input: str = None,
+    video_inputs: List[str] = None,
+    collect_mode: str = "single",
+    max_workers: int = 4,
     cookies: str = "",
     proxies_dict: Dict = None,
     max_retries: int = 3,
@@ -717,26 +720,123 @@ def run_analysis_pipeline(
         """, unsafe_allow_html=True)
         
     else:
-        if not video_input:
-            progress_placeholder.empty()
-            st.error("❌ 请输入视频链接")
-            return None
-        
         platform = "bilibili" if data_source == "B站视频" else "douyin"
         platform_name = "B站" if platform == "bilibili" else "抖音"
         
-        progress_placeholder.markdown(f"""
-        <div class="progress-container">
-            <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
-                <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
-                <div>
-                    <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">正在解析视频信息...</div>
-                    <div style="font-size: 0.85rem; color: #6b7280;">从{platform_name}获取视频数据</div>
+        if collect_mode == "多视频批量采集" and video_inputs:
+            if not video_inputs or len(video_inputs) == 0:
+                progress_placeholder.empty()
+                st.error("❌ 请输入至少一个视频链接")
+                return None
+            
+            num_videos = len(video_inputs)
+            
+            progress_placeholder.markdown(f"""
+            <div class="progress-container">
+                <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
+                    <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
+                    <div>
+                        <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">多线程批量采集...</div>
+                        <div style="font-size: 0.85rem; color: #6b7280;">
+                            准备同时采集 {num_videos} 个{platform_name}视频
+                            <span style="background: #4f46e5; color: white; padding: 2px 10px; border-radius: 10px; margin-left: 8px; font-weight: 700;">
+                                {max_workers} 线程并发
+                            </span>
+                        </div>
+                    </div>
                 </div>
+                {create_step_indicator(1, total_steps)}
             </div>
-            {create_step_indicator(1, total_steps)}
-        </div>
-        """, unsafe_allow_html=True)
+            """, unsafe_allow_html=True)
+            
+            time.sleep(0.8)
+            
+            try:
+                collector = MultiThreadDanmakuCollector(
+                    max_workers=max_workers,
+                    max_retries=max_retries,
+                    proxies=proxies_dict,
+                    cookies=cookies if cookies else None,
+                    get_history_danmaku=get_history
+                )
+                
+                video_tasks = [(vi, platform) for vi in video_inputs]
+                
+                progress_bar = st.progress(0, text=f"准备采集 {num_videos} 个视频...")
+                
+                def progress_callback(completed, total, task_id):
+                    pct = int(completed / total * 100)
+                    progress_bar.progress(pct, text=f"已完成 {completed}/{total} 个视频的采集...")
+                
+                results = collector.collect(video_tasks, progress_callback=progress_callback)
+                
+                summary = collector.get_summary(results)
+                
+                success_count = summary['success_count']
+                fail_count = summary['fail_count']
+                total_danmaku = summary['total_danmaku']
+                
+                danmaku_list = collector.get_combined_danmaku(results)
+                
+                progress_placeholder.markdown(f"""
+                <div class="progress-container">
+                    <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
+                        <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
+                        <div>
+                            <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">采集完成！合并弹幕数据...</div>
+                            <div style="font-size: 0.85rem; color: #6b7280;">
+                                成功: {success_count} 个 | 失败: {fail_count} 个 | 总弹幕: {total_danmaku} 条
+                            </div>
+                        </div>
+                    </div>
+                    {create_step_indicator(2, total_steps)}
+                </div>
+                """, unsafe_allow_html=True)
+                
+                if fail_count > 0:
+                    st.markdown(f"""
+                    <div style="background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); 
+                                padding: 12px 16px; border-radius: 10px; border-left: 3px solid #f59e0b; margin-bottom: 10px;">
+                        <div style="font-weight: 600; color: #92400e; margin-bottom: 6px;">⚠️ 部分视频采集失败</div>
+                        <div style="font-size: 0.85rem; color: #b45309; line-height: 1.5;">
+                            共 {fail_count} 个视频采集失败。可能原因：链接无效、网络问题、反爬限制等。
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
+                
+                if not danmaku_list:
+                    progress_placeholder.empty()
+                    st.error("❌ 所有视频都未能成功获取弹幕数据。\n\n"
+                             "可能的原因：\n"
+                             "1. 视频链接无效\n"
+                             "2. 视频本身没有弹幕\n"
+                             "3. 网络连接问题\n"
+                             "4. 反爬机制限制（建议添加Cookie）")
+                    return None
+                
+            except Exception as e:
+                progress_placeholder.empty()
+                st.error(f"❌ 多线程采集失败: {str(e)[:100]}")
+                return None
+        
+        else:
+            if not video_input:
+                progress_placeholder.empty()
+                st.error("❌ 请输入视频链接")
+                return None
+            
+            progress_placeholder.markdown(f"""
+            <div class="progress-container">
+                <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 16px;">
+                    <div style="font-size: 1.5rem; animation: spin 1s linear infinite;">⏳</div>
+                    <div>
+                        <div style="font-weight: 700; color: #4f46e5; font-size: 1.1rem;">正在解析视频信息...</div>
+                        <div style="font-size: 0.85rem; color: #6b7280;">从{platform_name}获取视频数据</div>
+                    </div>
+                </div>
+                {create_step_indicator(1, total_steps)}
+            </div>
+            """, unsafe_allow_html=True)
         
         time.sleep(0.5)
         
@@ -1917,18 +2017,65 @@ def main():
             label_visibility="collapsed"
         )
         
-        if data_source == "B站视频":
-            video_input = st.text_input(
-                "🔗 输入视频链接或BV号",
-                placeholder="例如: https://www.bilibili.com/video/BV1xx411c7mD 或 BV1xx411c7mD"
+        video_inputs = []
+        collect_mode = "single"
+        
+        if data_source in ["B站视频", "抖音视频"]:
+            collect_mode = st.radio(
+                "采集模式",
+                ["单视频采集", "多视频批量采集"],
+                index=0,
+                label_visibility="visible"
             )
-        elif data_source == "抖音视频":
-            video_input = st.text_input(
-                "🔗 输入抖音视频链接",
-                placeholder="例如: https://www.douyin.com/video/7000000000000000000 或 v.douyin.com/xxx"
-            )
+            
+            platform_name = "B站" if data_source == "B站视频" else "抖音"
+            
+            if collect_mode == "单视频采集":
+                if data_source == "B站视频":
+                    video_input = st.text_input(
+                        "🔗 输入视频链接或BV号",
+                        placeholder="例如: https://www.bilibili.com/video/BV1xx411c7mD 或 BV1xx411c7mD"
+                    )
+                else:
+                    video_input = st.text_input(
+                        "🔗 输入抖音视频链接",
+                        placeholder="例如: https://www.douyin.com/video/7000000000000000000 或 v.douyin.com/xxx"
+                    )
+                
+                if video_input and video_input.strip():
+                    video_inputs = [video_input.strip()]
+            else:
+                st.markdown("""
+                <div style="background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%); 
+                            padding: 10px 12px; border-radius: 8px; border-left: 3px solid #0ea5e9; margin-bottom: 12px;">
+                    <div style="font-weight: 600; color: #0369a1; font-size: 0.85rem;">💡 多线程批量采集</div>
+                    <div style="font-size: 0.8rem; color: #075985; line-height: 1.5; margin-top: 4px;">
+                        同时采集多个视频，自动合并弹幕数据。<br>每行输入一个视频链接或BV号
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                batch_input = st.text_area(
+                    f"📋 输入多个{platform_name}视频链接（每行一个）",
+                    placeholder=f"例如：\nBV1xx411c7mD\nhttps://www.bilibili.com/video/BV2xx411c7mE\nBV3xx411c7mF",
+                    height=120
+                )
+                
+                if batch_input and batch_input.strip():
+                    lines = batch_input.strip().split('\n')
+                    video_inputs = [line.strip() for line in lines if line.strip()]
+                    
+                    st.markdown(f"""
+                    <div style="background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%); 
+                                padding: 8px 12px; border-radius: 8px; margin-top: 8px;">
+                        <div style="font-weight: 600; color: #065f46; font-size: 0.85rem;">
+                            ✅ 已识别 {len(video_inputs)} 个视频
+                        </div>
+                    </div>
+                    """, unsafe_allow_html=True)
         else:
             video_input = None
+            video_inputs = []
         
         if data_source in ["B站视频", "抖音视频"]:
             st.markdown("</div>", unsafe_allow_html=True)
@@ -1939,6 +2086,17 @@ def main():
                     以下设置为可选项，用于增强采集能力
                 </div>
                 """, unsafe_allow_html=True)
+                
+                if collect_mode == "多视频批量采集":
+                    max_workers = st.slider(
+                        "🔀 并发线程数",
+                        min_value=1,
+                        max_value=8,
+                        value=4,
+                        help="同时采集的视频数量，建议2-4个"
+                    )
+                else:
+                    max_workers = 4
                 
                 cookies = st.text_area(
                     "🍪 Cookie (可选)",
@@ -1970,7 +2128,8 @@ def main():
                     <div style="font-size: 0.8rem; color: #b45309; line-height: 1.5;">
                         • B站默认只能获取最新3000条弹幕<br>
                         • 登录Cookie可获取完整历史弹幕<br>
-                        • 抖音采集稳定性较低，推荐使用B站
+                        • 抖音采集稳定性较低，推荐使用B站<br>
+                        • 多线程采集可同时处理多个视频
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
@@ -1986,6 +2145,8 @@ def main():
             proxy = ""
             max_retries = 3
             get_history = True
+            max_workers = 4
+            collect_mode = "single"
             proxies_dict = None
         
         st.markdown("</div>", unsafe_allow_html=True)
@@ -2015,7 +2176,10 @@ def main():
             results = run_analysis_pipeline(
                 data_source=data_source, 
                 model_type=model_type, 
-                video_input=video_input,
+                video_input=video_input if 'video_input' in locals() else None,
+                video_inputs=video_inputs if 'video_inputs' in locals() else None,
+                collect_mode=collect_mode if 'collect_mode' in locals() else "single",
+                max_workers=max_workers if 'max_workers' in locals() else 4,
                 cookies=cookies if 'cookies' in locals() else "",
                 proxies_dict=proxies_dict if 'proxies_dict' in locals() else None,
                 max_retries=max_retries if 'max_retries' in locals() else 3,
