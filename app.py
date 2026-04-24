@@ -32,11 +32,12 @@ from src.data_collector import (
     DanmakuCollectorError,
     NetworkError,
     ParseError,
-    AntiSpiderError
+    AntiSpiderError,
+    MultiThreadDanmakuCollector
 )
 from src.data_cleaner import DataCleaner
 from src.text_processor import TextProcessor
-from src.sentiment_analyzer import SentimentAnalyzer, DictionarySentimentAnalyzer
+from src.sentiment_analyzer import SentimentAnalyzer, DictionarySentimentAnalyzer, SentimentTrendPredictor
 from config import Config
 
 
@@ -995,10 +996,12 @@ def render_results(results: Dict):
         'negative': '消极'
     }
     
-    tab1, tab2, tab3, tab4 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
         "📊 情感分布", 
         "📈 时间趋势", 
+        "🔮 趋势预测",
         "☁️ 词云分析",
+        "🌈 词云对比",
         "💬 弹幕列表"
     ])
     
@@ -1270,6 +1273,235 @@ def render_results(results: Dict):
     with tab3:
         st.markdown("""
         <div class="section-title">
+            <div class="section-title-icon">🔮</div>
+            情感趋势预测
+        </div>
+        """, unsafe_allow_html=True)
+        st.markdown("<div class='custom-divider'></div>", unsafe_allow_html=True)
+        
+        try:
+            predictor = SentimentTrendPredictor()
+            
+            if 'time_seconds' in df.columns and not df['time_seconds'].isna().all():
+                predictor.add_history_from_df(
+                    df,
+                    time_col='time_seconds',
+                    sentiment_col='sentiment'
+                )
+                
+                full_analysis = predictor.get_full_analysis(predict_bins=5)
+                trend_analysis = full_analysis['trend_analysis']
+                prediction = full_analysis['prediction']
+                
+                if trend_analysis['has_enough_data']:
+                    col1, col2, col3 = st.columns(3)
+                    
+                    trend_emoji = {
+                        'upward': '📈',
+                        'downward': '📉',
+                        'stable': '➡️'
+                    }.get(trend_analysis['overall_trend'], '➡️')
+                    
+                    trend_text = {
+                        'upward': '上升趋势',
+                        'downward': '下降趋势',
+                        'stable': '稳定趋势'
+                    }.get(trend_analysis['overall_trend'], '稳定趋势')
+                    
+                    recent_trend_emoji = {
+                        'improving': '↗️',
+                        'worsening': '↘️',
+                        'stable': '➡️'
+                    }.get(trend_analysis['recent_trend'], '➡️')
+                    
+                    recent_trend_text = {
+                        'improving': '情感改善',
+                        'worsening': '情感下滑',
+                        'stable': '保持稳定'
+                    }.get(trend_analysis['recent_trend'], '保持稳定')
+                    
+                    with col1:
+                        st.markdown(f'''
+                        <div class="metric-card" style="border-left: 4px solid #4f46e5; background: linear-gradient(135deg, #eef2ff 0%, #e0e7ff 100%);">
+                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                                <span style="font-size: 1.3rem;">{trend_emoji}</span>
+                                <span style="color: #4f46e5; font-weight: 700;">整体趋势</span>
+                            </div>
+                            <div style="font-size: 1.8rem; font-weight: 800; color: #1f2937;">{trend_text}</div>
+                            <div style="color: #6b7280; font-size: 0.85rem; margin-top: 6px; font-weight: 500;">
+                                斜率: {trend_analysis['slope']:.6f}
+                            </div>
+                        </div>
+                        ''', unsafe_allow_html=True)
+                    
+                    with col2:
+                        st.markdown(f'''
+                        <div class="metric-card" style="border-left: 4px solid #f59e0b; background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);">
+                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                                <span style="font-size: 1.3rem;">{recent_trend_emoji}</span>
+                                <span style="color: #d97706; font-weight: 700;">近期变化</span>
+                            </div>
+                            <div style="font-size: 1.8rem; font-weight: 800; color: #1f2937;">{recent_trend_text}</div>
+                            <div style="color: #6b7280; font-size: 0.85rem; margin-top: 6px; font-weight: 500;">
+                                变化值: {trend_analysis['change_between_halves']:+.3f}
+                            </div>
+                        </div>
+                        ''', unsafe_allow_html=True)
+                    
+                    with col3:
+                        avg_color = '#10b981' if trend_analysis['recent_average'] > 0.1 else (
+                            '#ef4444' if trend_analysis['recent_average'] < -0.1 else '#6b7280'
+                        )
+                        avg_text = '偏积极' if trend_analysis['recent_average'] > 0.1 else (
+                            '偏消极' if trend_analysis['recent_average'] < -0.1 else '中性'
+                        )
+                        
+                        st.markdown(f'''
+                        <div class="metric-card" style="border-left: 4px solid {avg_color};">
+                            <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                                <span style="font-size: 1.3rem;">📊</span>
+                                <span style="color: {avg_color}; font-weight: 700;">情感指数</span>
+                            </div>
+                            <div style="font-size: 1.8rem; font-weight: 800; color: #1f2937;">{trend_analysis['recent_average']:.3f}</div>
+                            <div style="color: #6b7280; font-size: 0.85rem; margin-top: 6px; font-weight: 500;">
+                                当前情感: {avg_text}
+                            </div>
+                        </div>
+                        ''', unsafe_allow_html=True)
+                    
+                    st.markdown("<div class='custom-divider-thin'></div>", unsafe_allow_html=True)
+                    
+                    st.markdown("""
+                    <div style="background: linear-gradient(135deg, #f0fdf4 0%, #dcfce7 100%); 
+                                padding: 16px 20px; border-radius: 12px; border-left: 4px solid #10b981; margin-bottom: 20px;">
+                        <div style="font-weight: 700; color: #065f46; font-size: 1rem; margin-bottom: 6px;">💡 趋势分析解读</div>
+                        <div style="color: #047857; font-size: 0.95rem; line-height: 1.6;">
+                            {trend_description}
+                        </div>
+                    </div>
+                    """.replace('{trend_description}', trend_analysis.get('trend_description', '暂无详细分析')), unsafe_allow_html=True)
+                    
+                    if prediction and prediction.get('predictions'):
+                        st.markdown("""
+                        <div class="section-title" style="font-size: 1.1rem; margin-top: 10px;">
+                            <div class="section-title-icon" style="width: 32px; height: 32px; font-size: 1rem;">🔮</div>
+                            未来情感预测（基于线性回归）
+                        </div>
+                        """, unsafe_allow_html=True)
+                        
+                        col_pred1, col_pred2 = st.columns([2, 1])
+                        
+                        with col_pred1:
+                            if PLOTLY_AVAILABLE:
+                                hist_times = full_analysis['historical_data']['time_points']
+                                hist_values = full_analysis['historical_data']['sentiment_values']
+                                
+                                pred_times = [p['time'] for p in prediction['predictions']]
+                                pred_values = [p['predicted_value'] for p in prediction['predictions']]
+                                
+                                fig = go.Figure()
+                                
+                                fig.add_trace(go.Scatter(
+                                    x=hist_times,
+                                    y=hist_values,
+                                    name='历史数据',
+                                    line=dict(color='#4f46e5', width=3, shape='spline'),
+                                    mode='lines+markers',
+                                    marker=dict(size=8, line=dict(width=2, color='white'))
+                                ))
+                                
+                                fig.add_trace(go.Scatter(
+                                    x=pred_times,
+                                    y=pred_values,
+                                    name='预测数据',
+                                    line=dict(color='#ec4899', width=3, shape='spline', dash='dash'),
+                                    mode='lines+markers',
+                                    marker=dict(size=10, line=dict(width=2, color='white'), symbol='diamond')
+                                ))
+                                
+                                fig.add_hline(y=0, line_dash="dash", line_color="#9ca3af", line_width=2)
+                                
+                                fig.update_layout(
+                                    title='',
+                                    xaxis_title='视频时间（秒）',
+                                    yaxis_title='情感指数',
+                                    yaxis=dict(range=[-1.1, 1.1]),
+                                    legend=dict(
+                                        orientation='h',
+                                        yanchor='bottom',
+                                        y=1.02,
+                                        xanchor='right',
+                                        x=1
+                                    ),
+                                    margin=dict(t=10, b=40, l=20, r=20)
+                                )
+                                
+                                st.plotly_chart(fig, use_container_width=True)
+                        
+                        with col_pred2:
+                            st.markdown("""
+                            <div style="font-weight: 700; color: #374151; font-size: 0.95rem; margin-bottom: 12px;">
+                                📋 预测详情
+                            </div>
+                            """, unsafe_allow_html=True)
+                            
+                            pred_df = pd.DataFrame(prediction['predictions'])
+                            pred_df['time_formatted'] = pred_df['time'].apply(
+                                lambda x: format_seconds_to_time(x) if 'format_seconds_to_time' in dir() else str(int(x)) + 's'
+                            )
+                            pred_df['sentiment'] = pred_df['predicted_value'].apply(
+                                lambda x: '积极' if x > 0.1 else ('消极' if x < -0.1 else '中性')
+                            )
+                            
+                            display_pred = pred_df[['time_formatted', 'predicted_value', 'sentiment']].copy()
+                            display_pred.columns = ['预测时间', '预测指数', '情感倾向']
+                            
+                            st.dataframe(
+                                display_pred,
+                                use_container_width=True,
+                                hide_index=True
+                            )
+                            
+                            st.markdown("<div class='custom-divider-thin'></div>", unsafe_allow_html=True)
+                            
+                            summary = prediction.get('sentiment_summary', {})
+                            avg_pred = prediction.get('average_prediction', 0)
+                            
+                            st.markdown(f"""
+                            <div style="background: linear-gradient(135deg, #fdf4ff 0%, #fae8ff 100%); 
+                                        padding: 14px; border-radius: 10px; border-left: 3px solid #a855f7;">
+                                <div style="font-weight: 700; color: #7e22ce; margin-bottom: 8px;">📊 预测摘要</div>
+                                <div style="font-size: 0.85rem; line-height: 1.6; color: #581c87;">
+                                    <div style="margin-bottom: 4px;"><b>平均预测指数:</b> {avg_pred:.3f}</div>
+                                    <div style="margin-bottom: 4px;"><b>预测积极占比:</b> {summary.get('predicted_positive_ratio', 0):.1%}</div>
+                                    <div style="margin-bottom: 4px;"><b>预测中性占比:</b> {summary.get('predicted_neutral_ratio', 0):.1%}</div>
+                                    <div><b>预测消极占比:</b> {summary.get('predicted_negative_ratio', 0):.1%}</div>
+                                </div>
+                            </div>
+                            """, unsafe_allow_html=True)
+                            
+                            confidence = prediction.get('confidence', {})
+                            if not confidence.get('is_reliable', False):
+                                st.markdown("""
+                                <div style="background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); 
+                                            padding: 10px 12px; border-radius: 8px; border-left: 3px solid #f59e0b; margin-top: 10px;">
+                                    <div style="font-size: 0.8rem; color: #92400e; font-weight: 600;">
+                                        ⚠️ 数据量较少，预测仅供参考
+                                    </div>
+                                </div>
+                                """, unsafe_allow_html=True)
+                else:
+                    st.info("📊 历史数据点不足（需要至少5个时间点），无法进行可靠的趋势分析。\n\n"
+                           "💡 建议：使用更长的视频或获取更多弹幕数据。")
+            else:
+                st.info("缺少时间数据，无法进行趋势预测。")
+                
+        except Exception as e:
+            st.error(f"趋势预测分析失败: {str(e)[:100]}")
+    
+    with tab4:
+        st.markdown("""
+        <div class="section-title">
             <div class="section-title-icon">☁️</div>
             词云分析
         </div>
@@ -1339,7 +1571,165 @@ def render_results(results: Dict):
                 else:
                     st.dataframe(top_df, use_container_width=True)
     
-    with tab4:
+    with tab5:
+        st.markdown("""
+        <div class="section-title">
+            <div class="section-title-icon">🌈</div>
+            情感词云对比
+        </div>
+        """, unsafe_allow_html=True)
+        st.markdown("<div class='custom-divider'></div>", unsafe_allow_html=True)
+        
+        st.markdown("""
+        <div style="background: linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 100%); 
+                    padding: 14px 18px; border-radius: 10px; border-left: 3px solid #0ea5e9; margin-bottom: 20px;">
+            <div style="font-weight: 700; color: #0369a1; margin-bottom: 4px;">💡 功能说明</div>
+            <div style="font-size: 0.9rem; color: #075985; line-height: 1.5;">
+                分别生成积极、中性、消极三类弹幕的词云，便于对比分析不同情感倾向的词汇特征。
+                不同颜色代表不同情感类型：<span style="color: #10b981; font-weight: 700;">绿色=积极</span>、
+                <span style="color: #6b7280; font-weight: 700;">灰色=中性</span>、
+                <span style="color: #ef4444; font-weight: 700;">红色=消极</span>
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        try:
+            sentiment_wordclouds = text_processor.generate_sentiment_wordclouds(
+                words_list=words_list,
+                sentiments=df['sentiment'].tolist(),
+                width=600,
+                height=400,
+                font_path=config.font_path
+            )
+            
+            col1, col2, col3 = st.columns(3)
+            
+            with col1:
+                pos_count = sentiment_wordclouds.get('positive_df_count', 0) or sentiment_wordclouds.get('positive_count', 0)
+                st.markdown(f"""
+                <div style="background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%); 
+                            padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; border-bottom: 3px solid #10b981;">
+                    <div style="display: flex; align-items: center; justify-content: space-between;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 1.3rem;">😊</span>
+                            <span style="font-weight: 800; color: #065f46; font-size: 1rem;">积极情感</span>
+                        </div>
+                        <span style="background: #10b981; color: white; padding: 4px 12px; border-radius: 12px; font-weight: 700; font-size: 0.85rem;">
+                            {pos_count} 条
+                        </span>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                if sentiment_wordclouds.get('positive') is not None:
+                    st.image(sentiment_wordclouds['positive'], use_container_width=True)
+                else:
+                    st.info("没有足够的积极情感词汇生成词云")
+                
+                if sentiment_wordclouds.get('positive_freq'):
+                    pos_top = list(sentiment_wordclouds['positive_freq'].items())[:10]
+                    if pos_top:
+                        st.markdown("<div style='font-weight: 700; color: #065f46; margin-top: 12px; margin-bottom: 8px;'>🔝 积极高频词</div>", unsafe_allow_html=True)
+                        pos_text = "、".join([f"{w}({c})" for w, c in pos_top])
+                        st.markdown(f"<div style='font-size: 0.85rem; color: #047857; line-height: 1.6;'>{pos_text}</div>", unsafe_allow_html=True)
+            
+            with col2:
+                neu_count = sentiment_wordclouds.get('neutral_df_count', 0) or sentiment_wordclouds.get('neutral_count', 0)
+                st.markdown(f"""
+                <div style="background: linear-gradient(135deg, #f9fafb 0%, #f3f4f6 100%); 
+                            padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; border-bottom: 3px solid #6b7280;">
+                    <div style="display: flex; align-items: center; justify-content: space-between;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 1.3rem;">😐</span>
+                            <span style="font-weight: 800; color: #374151; font-size: 1rem;">中性情感</span>
+                        </div>
+                        <span style="background: #6b7280; color: white; padding: 4px 12px; border-radius: 12px; font-weight: 700; font-size: 0.85rem;">
+                            {neu_count} 条
+                        </span>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                if sentiment_wordclouds.get('neutral') is not None:
+                    st.image(sentiment_wordclouds['neutral'], use_container_width=True)
+                else:
+                    st.info("没有足够的中性情感词汇生成词云")
+                
+                if sentiment_wordclouds.get('neutral_freq'):
+                    neu_top = list(sentiment_wordclouds['neutral_freq'].items())[:10]
+                    if neu_top:
+                        st.markdown("<div style='font-weight: 700; color: #374151; margin-top: 12px; margin-bottom: 8px;'>🔝 中性高频词</div>", unsafe_allow_html=True)
+                        neu_text = "、".join([f"{w}({c})" for w, c in neu_top])
+                        st.markdown(f"<div style='font-size: 0.85rem; color: #4b5563; line-height: 1.6;'>{neu_text}</div>", unsafe_allow_html=True)
+            
+            with col3:
+                neg_count = sentiment_wordclouds.get('negative_df_count', 0) or sentiment_wordclouds.get('negative_count', 0)
+                st.markdown(f"""
+                <div style="background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%); 
+                            padding: 12px 16px; border-radius: 10px; margin-bottom: 16px; border-bottom: 3px solid #ef4444;">
+                    <div style="display: flex; align-items: center; justify-content: space-between;">
+                        <div style="display: flex; align-items: center; gap: 8px;">
+                            <span style="font-size: 1.3rem;">😢</span>
+                            <span style="font-weight: 800; color: #991b1b; font-size: 1rem;">消极情感</span>
+                        </div>
+                        <span style="background: #ef4444; color: white; padding: 4px 12px; border-radius: 12px; font-weight: 700; font-size: 0.85rem;">
+                            {neg_count} 条
+                        </span>
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                if sentiment_wordclouds.get('negative') is not None:
+                    st.image(sentiment_wordclouds['negative'], use_container_width=True)
+                else:
+                    st.info("没有足够的消极情感词汇生成词云")
+                
+                if sentiment_wordclouds.get('negative_freq'):
+                    neg_top = list(sentiment_wordclouds['negative_freq'].items())[:10]
+                    if neg_top:
+                        st.markdown("<div style='font-weight: 700; color: #991b1b; margin-top: 12px; margin-bottom: 8px;'>🔝 消极高频词</div>", unsafe_allow_html=True)
+                        neg_text = "、".join([f"{w}({c})" for w, c in neg_top])
+                        st.markdown(f"<div style='font-size: 0.85rem; color: #b91c1c; line-height: 1.6;'>{neg_text}</div>", unsafe_allow_html=True)
+            
+            st.markdown("<div class='custom-divider-thin'></div>", unsafe_allow_html=True)
+            
+            st.markdown("""
+            <div class="section-title" style="font-size: 1.1rem;">
+                <div class="section-title-icon" style="width: 32px; height: 32px; font-size: 1rem;">📊</div>
+                词汇对比分析
+            </div>
+            """, unsafe_allow_html=True)
+            
+            col_stats1, col_stats2, col_stats3 = st.columns(3)
+            
+            with col_stats1:
+                pos_words = sentiment_wordclouds.get('positive_word_count', 0) or sentiment_wordclouds.get('positive_count', 0)
+                st.metric(
+                    "积极词汇总数",
+                    f"{pos_words}",
+                    help="积极情感弹幕中的词汇总数"
+                )
+            
+            with col_stats2:
+                neu_words = sentiment_wordclouds.get('neutral_word_count', 0) or sentiment_wordclouds.get('neutral_count', 0)
+                st.metric(
+                    "中性词汇总数",
+                    f"{neu_words}",
+                    help="中性情感弹幕中的词汇总数"
+                )
+            
+            with col_stats3:
+                neg_words = sentiment_wordclouds.get('negative_word_count', 0) or sentiment_wordclouds.get('negative_count', 0)
+                st.metric(
+                    "消极词汇总数",
+                    f"{neg_words}",
+                    help="消极情感弹幕中的词汇总数"
+                )
+                
+        except Exception as e:
+            st.error(f"情感词云对比分析失败: {str(e)[:100]}")
+    
+    with tab6:
         st.markdown("""
         <div class="section-title">
             <div class="section-title-icon">💬</div>

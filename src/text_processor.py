@@ -233,3 +233,189 @@ class TextProcessor:
             'degree': degree_count,
             'negation': negation_count
         }
+    
+    def generate_sentiment_wordclouds(
+        self,
+        words_list: List[List[str]],
+        sentiments: List[str],
+        output_path_positive: str = None,
+        output_path_neutral: str = None,
+        output_path_negative: str = None,
+        width: int = 800,
+        height: int = 600,
+        font_path: str = None
+    ) -> Dict[str, Optional[np.ndarray]]:
+        if len(words_list) != len(sentiments):
+            raise ValueError("词汇列表数量与情感标签数量不匹配")
+        
+        positive_words = []
+        neutral_words = []
+        negative_words = []
+        
+        for words, sentiment in zip(words_list, sentiments):
+            if sentiment == 'positive':
+                positive_words.extend(words)
+            elif sentiment == 'negative':
+                negative_words.extend(words)
+            else:
+                neutral_words.extend(words)
+        
+        from collections import Counter
+        
+        pos_freq = dict(Counter(positive_words).most_common(200)) if positive_words else {}
+        neu_freq = dict(Counter(neutral_words).most_common(200)) if neutral_words else {}
+        neg_freq = dict(Counter(negative_words).most_common(200)) if negative_words else {}
+        
+        result = {
+            'positive': None,
+            'neutral': None,
+            'negative': None,
+            'positive_freq': pos_freq,
+            'neutral_freq': neu_freq,
+            'negative_freq': neg_freq,
+            'positive_count': len(positive_words),
+            'neutral_count': len(neutral_words),
+            'negative_count': len(negative_words)
+        }
+        
+        if pos_freq:
+            result['positive'] = self._generate_colored_wordcloud(
+                pos_freq,
+                width, height,
+                background_color='white',
+                colormap='Greens',
+                font_path=font_path,
+                output_path=output_path_positive
+            )
+        
+        if neu_freq:
+            result['neutral'] = self._generate_colored_wordcloud(
+                neu_freq,
+                width, height,
+                background_color='white',
+                colormap='Grays',
+                font_path=font_path,
+                output_path=output_path_neutral
+            )
+        
+        if neg_freq:
+            result['negative'] = self._generate_colored_wordcloud(
+                neg_freq,
+                width, height,
+                background_color='white',
+                colormap='Reds',
+                font_path=font_path,
+                output_path=output_path_negative
+            )
+        
+        return result
+    
+    def _generate_colored_wordcloud(
+        self,
+        word_freq: Dict[str, int],
+        width: int,
+        height: int,
+        background_color: str,
+        colormap: str,
+        font_path: str,
+        output_path: str = None
+    ) -> Optional[np.ndarray]:
+        if not WORDCLOUD_AVAILABLE:
+            return None
+        
+        if not word_freq:
+            return None
+        
+        try:
+            wc = WordCloud(
+                width=width,
+                height=height,
+                background_color=background_color,
+                font_path=font_path,
+                max_words=150,
+                max_font_size=80,
+                random_state=42,
+                margin=3,
+                prefer_horizontal=0.7,
+                colormap=colormap,
+                min_font_size=10,
+            )
+            
+            wc.generate_from_frequencies(word_freq)
+            
+            if output_path:
+                wc.to_file(output_path)
+            
+            return wc.to_array()
+        except Exception as e:
+            print(f"生成词云失败: {e}")
+            return None
+    
+    def generate_sentiment_wordclouds_from_df(
+        self,
+        df,
+        text_col: str = 'text',
+        sentiment_col: str = 'sentiment',
+        width: int = 800,
+        height: int = 600,
+        font_path: str = None
+    ) -> Dict:
+        if df.empty:
+            return {'error': '数据为空'}
+        
+        positive_df = df[df[sentiment_col] == 'positive']
+        neutral_df = df[df[sentiment_col] == 'neutral']
+        negative_df = df[df[sentiment_col] == 'negative']
+        
+        pos_words = []
+        for text in positive_df[text_col].tolist():
+            words = self.segment(text)
+            pos_words.extend(words)
+        
+        neu_words = []
+        for text in neutral_df[text_col].tolist():
+            words = self.segment(text)
+            neu_words.extend(words)
+        
+        neg_words = []
+        for text in negative_df[text_col].tolist():
+            words = self.segment(text)
+            neg_words.extend(words)
+        
+        from collections import Counter
+        
+        pos_freq = dict(Counter(pos_words).most_common(200)) if pos_words else {}
+        neu_freq = dict(Counter(neu_words).most_common(200)) if neu_words else {}
+        neg_freq = dict(Counter(neg_words).most_common(200)) if neg_words else {}
+        
+        result = {
+            'positive': None,
+            'neutral': None,
+            'negative': None,
+            'positive_freq': pos_freq,
+            'neutral_freq': neu_freq,
+            'negative_freq': neg_freq,
+            'positive_df_count': len(positive_df),
+            'neutral_df_count': len(neutral_df),
+            'negative_df_count': len(negative_df),
+            'positive_word_count': len(pos_words),
+            'neutral_word_count': len(neu_words),
+            'negative_word_count': len(neg_words)
+        }
+        
+        if pos_freq:
+            result['positive'] = self._generate_colored_wordcloud(
+                pos_freq, width, height, 'white', 'Greens', font_path
+            )
+        
+        if neu_freq:
+            result['neutral'] = self._generate_colored_wordcloud(
+                neu_freq, width, height, 'white', 'Grays', font_path
+            )
+        
+        if neg_freq:
+            result['negative'] = self._generate_colored_wordcloud(
+                neg_freq, width, height, 'white', 'Reds', font_path
+            )
+        
+        return result

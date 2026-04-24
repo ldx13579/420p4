@@ -537,3 +537,251 @@ def create_collector(
         )
     else:
         raise ValueError(f"不支持的平台: {platform}")
+
+
+try:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    import threading
+    CONCURRENT_AVAILABLE = True
+except ImportError:
+    CONCURRENT_AVAILABLE = False
+
+
+class MultiThreadDanmakuCollector:
+    def __init__(
+        self,
+        max_workers: int = 4,
+        max_retries: int = 3,
+        proxies: Optional[Dict[str, str]] = None,
+        cookies: Optional[str] = None,
+        get_history_danmaku: bool = True,
+    ):
+        self.max_workers = max_workers
+        self.max_retries = max_retries
+        self.proxies = proxies
+        self.cookies = cookies
+        self.get_history_danmaku = get_history_danmaku
+        
+        self._lock = threading.Lock()
+        self._results = {}
+        self._errors = {}
+    
+    def _collect_single_video(
+        self,
+        video_input: str,
+        platform: str = 'auto',
+        task_id: str = None
+    ) -> Dict:
+        try:
+            if platform == 'auto':
+                if 'bilibili.com' in video_input or 'BV' in video_input.upper() or 'av' in video_input.lower():
+                    platform = 'bilibili'
+                elif 'douyin.com' in video_input or 'iesdouyin.com' in video_input:
+                    platform = 'douyin'
+                else:
+                    platform = 'bilibili'
+            
+            if platform == 'bilibili':
+                collector = BilibiliDanmakuCollector(
+                    max_retries=self.max_retries,
+                    proxies=self.proxies,
+                    cookies=self.cookies,
+                    get_history_danmaku=self.get_history_danmaku
+                )
+                danmaku_list = collector.get_danmaku(video_input)
+            else:
+                collector = DouyinDanmakuCollector(
+                    max_retries=self.max_retries,
+                    proxies=self.proxies,
+                    cookies=self.cookies
+                )
+                danmaku_list = collector.get_danmaku(video_input)
+            
+            result = {
+                'task_id': task_id or video_input,
+                'video_input': video_input,
+                'platform': platform,
+                'danmaku_list': danmaku_list,
+                'count': len(danmaku_list),
+                'success': True,
+                'error': None
+            }
+            
+            with self._lock:
+                self._results[task_id or video_input] = result
+            
+            return result
+            
+        except Exception as e:
+            error_msg = str(e)[:200]
+            result = {
+                'task_id': task_id or video_input,
+                'video_input': video_input,
+                'platform': platform,
+                'danmaku_list': [],
+                'count': 0,
+                'success': False,
+                'error': error_msg
+            }
+            
+            with self._lock:
+                self._errors[task_id or video_input] = error_msg
+                self._results[task_id or video_input] = result
+            
+            return result
+    
+    def collect(
+        self,
+        video_inputs: List[Tuple[str, str]] or List[str],
+        progress_callback=None
+    ) -> List[Dict]:
+        if not CONCURRENT_AVAILABLE:
+            results = []
+            for i, item in enumerate(video_inputs):
+                if isinstance(item, tuple):
+                    video_input, platform = item
+                    task_id = f"{i}_{video_input}"
+                else:
+                    video_input = item
+                    platform = 'auto'
+                    task_id = f"{i}_{video_input}"
+                
+                if progress_callback:
+                    progress_callback(i + 1, len(video_inputs), task_id)
+                
+                result = self._collect_single_video(video_input, platform, task_id)
+                results.append(result)
+            
+            return results
+        
+        tasks = []
+        for i, item in enumerate(video_inputs):
+            if isinstance(item, tuple):
+                video_input, platform = item
+                task_id = f"{i}_{video_input}"
+            else:
+                video_input = item
+                platform = 'auto'
+                task_id = f"{i}_{video_input}"
+            
+            tasks.append({
+                'video_input': video_input,
+                'platform': platform,
+                'task_id': task_id
+            })
+        
+        results = []
+        completed = 0
+        total = len(tasks)
+        
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            future_to_task = {
+                executor.submit(
+                    self._collect_single_video,
+                    t['video_input'],
+                    t['platform'],
+                    t['task_id']
+                ): t for t in tasks
+            }
+            
+            for future in as_completed(future_to_task):
+                task = future_to_task[future]
+                try:
+                    result = future.result()
+                    results.append(result)
+                except Exception as e:
+                    result = {
+                        'task_id': task['task_id'],
+                        'video_input': task['video_input'],
+                        'platform': task['platform'],
+                        'danmaku_list': [],
+                        'count': 0,
+                        'success': False,
+                        'error': str(e)[:200]
+                    }
+                    results.append(result)
+                
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, total, task['task_id'])
+        
+        return results
+    
+    def collect_bilibili_batch(
+        self,
+        bvids: List[str],
+        progress_callback=None
+    ) -> List[Dict]:
+        video_inputs = [(bvid, 'bilibili') for bvid in bvids]
+        return self.collect(video_inputs, progress_callback)
+    
+    def collect_douyin_batch(
+        self,
+        urls: List[str],
+        progress_callback=None
+    ) -> List[Dict]:
+        video_inputs = [(url, 'douyin') for url in urls]
+        return self.collect(video_inputs, progress_callback)
+    
+    def collect_mixed(
+        self,
+        video_list: List[Dict],
+        progress_callback=None
+    ) -> List[Dict]:
+        video_inputs = []
+        for item in video_list:
+            video_input = item.get('video_input') or item.get('url') or item.get('bvid')
+            platform = item.get('platform', 'auto')
+            video_inputs.append((video_input, platform))
+        
+        return self.collect(video_inputs, progress_callback)
+    
+    def get_combined_danmaku(self, results: List[Dict]) -> List[Dict]:
+        all_danmaku = []
+        seen_texts = set()
+        
+        for result in results:
+            if not result['success']:
+                continue
+            
+            for danmaku in result['danmaku_list']:
+                text_key = (
+                    danmaku.get('text', ''),
+                    danmaku.get('video_seconds', 0),
+                    danmaku.get('user_id', '')
+                )
+                
+                if text_key not in seen_texts:
+                    seen_texts.add(text_key)
+                    danmaku_copy = dict(danmaku)
+                    danmaku_copy['source_video'] = result['video_input']
+                    danmaku_copy['source_platform'] = result['platform']
+                    all_danmaku.append(danmaku_copy)
+        
+        all_danmaku.sort(key=lambda x: x.get('video_seconds', 0))
+        
+        return all_danmaku
+    
+    def get_summary(self, results: List[Dict]) -> Dict:
+        success_count = sum(1 for r in results if r['success'])
+        fail_count = len(results) - success_count
+        total_danmaku = sum(r['count'] for r in results)
+        
+        platform_stats = {}
+        for r in results:
+            platform = r['platform']
+            if platform not in platform_stats:
+                platform_stats[platform] = {'videos': 0, 'danmaku': 0, 'success': 0}
+            platform_stats[platform]['videos'] += 1
+            platform_stats[platform]['danmaku'] += r['count']
+            if r['success']:
+                platform_stats[platform]['success'] += 1
+        
+        return {
+            'total_videos': len(results),
+            'success_count': success_count,
+            'fail_count': fail_count,
+            'total_danmaku': total_danmaku,
+            'platform_stats': platform_stats,
+            'errors': {r['task_id']: r['error'] for r in results if not r['success']}
+        }
